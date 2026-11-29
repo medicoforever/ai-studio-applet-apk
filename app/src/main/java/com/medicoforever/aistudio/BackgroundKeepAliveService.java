@@ -36,7 +36,7 @@ public class BackgroundKeepAliveService extends Service {
                 "RADDOC's Dictation Background Service",
                 NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Keeps RADDOC's dictation app active when minimized");
+            channel.setDescription("Keeps RADDOC's Dictation App active when minimized or screen locked");
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);
@@ -69,8 +69,8 @@ public class BackgroundKeepAliveService extends Service {
         );
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("RADDOC's dictation app Active")
-            .setContentText("Running continuously in background (No Sleep)")
+            .setContentTitle("RADDOC's Dictation App Active")
+            .setContentText("Microphone & background dictation ready (screen-off safe)")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
             .setOngoing(true)

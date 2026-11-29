@@ -2,53 +2,60 @@ package com.medicoforever.aistudio;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.app.DownloadManager;
+import android.app.ProgressDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
-import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
 import android.os.PowerManager;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.provider.Settings;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
-import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.content.ActivityNotFoundException;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.webkit.JavascriptInterface;
-import android.webkit.WebResourceResponse;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
-import androidx.core.app.NotificationCompat;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.json.JSONTokener;
-import java.io.ByteArrayInputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -62,23 +69,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import android.media.MediaScannerConnection;
-import android.util.Base64;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
-import org.json.JSONObject;
 
 public class MainActivity extends AppCompatActivity {
 
-    public static final String TARGET_URL = "https://ai.studio/apps/3f0807e3-2494-4289-a3a6-c12032da731c?fullscreenApplet=true";
-    public static final int CURRENT_VERSION_CODE = 15;
-    public static final String GITHUB_RELEASE_API = "https://api.github.com/repos/medicoforever/ai-studio-applet-apk/releases/tags/v1.0.8";
-    public static final String APK_DOWNLOAD_URL = "https://github.com/medicoforever/ai-studio-applet-apk/releases/download/v1.0.8/RADDOC-Dictation-Release.apk";
+    public static final String TARGET_URL = "https://medicoforever.github.io/Radiology-dictation-/";
+    public static final int CURRENT_VERSION_CODE = 20;
+    public static final String GITHUB_RELEASE_API = "https://api.github.com/repos/medicoforever/ai-studio-applet-apk/releases/latest";
+    public static final String APK_DOWNLOAD_URL = "https://github.com/medicoforever/ai-studio-applet-apk/releases/latest/download/RADDOC-Dictation-Release.apk";
     private static final int PERMISSION_REQ_CODE = 2001;
     private static final int FILE_CHOOSER_REQ_CODE = 3001;
 
     private WebView webView;
+    private WebView activePopupWebView;
     private ProgressBar progressBar;
+    private LinearLayout offlineOverlay;
+    private TextView offlineStatusText;
     private ValueCallback<Uri[]> filePathCallback;
     private String chromeUserAgent;
     private PermissionRequest pendingPermissionRequest;
@@ -91,6 +96,20 @@ public class MainActivity extends AppCompatActivity {
 
         webView = findViewById(R.id.webView);
         progressBar = findViewById(R.id.progressBar);
+        offlineOverlay = findViewById(R.id.offlineOverlay);
+        offlineStatusText = findViewById(R.id.offlineStatusText);
+        Button retryLoadBtn = findViewById(R.id.retryLoadBtn);
+        if (retryLoadBtn != null) {
+            retryLoadBtn.setOnClickListener(v -> {
+                if (offlineOverlay != null) offlineOverlay.setVisibility(View.GONE);
+                String cur = webView.getUrl();
+                if (cur != null && isHostedAppUrl(cur)) {
+                    webView.reload();
+                } else {
+                    webView.loadUrl(TARGET_URL);
+                }
+            });
+        }
 
         startKeepAliveService();
         checkAndRequestPermissions();
@@ -177,7 +196,7 @@ public class MainActivity extends AppCompatActivity {
         WebSettings settings = webView.getSettings();
         configureCommonSettings(settings);
 
-        // Bypass Google disallowed_useragent
+        // Standard Chrome mobile User Agent for full Google Sign-In & Drive OAuth compatibility
         String originalUA = settings.getUserAgentString();
         chromeUserAgent = originalUA.replace("; wv", "").replaceAll("Version/[0-9.]+\\s*", "");
         if (!chromeUserAgent.contains("Chrome/")) {
@@ -194,7 +213,6 @@ public class MainActivity extends AppCompatActivity {
 
         webView.addJavascriptInterface(new WebAppInterface(), "AndroidBridge");
 
-        // WebViewClient
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -212,7 +230,6 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                // Do not intercept subframes (iframes, Firebase auth iframes, scripts, APIs)
                 if (!request.isForMainFrame()) {
                     return false;
                 }
@@ -226,17 +243,30 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
-            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                handler.proceed();
-            }
-
-            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
                 if (request.isForMainFrame()) {
-                    String url = request.getUrl().toString();
+                    String url = request.getUrl() != null ? request.getUrl().toString() : "";
                     if (!url.startsWith("http://") && !url.startsWith("https://")) {
                         handleCustomScheme(url);
+                        return;
+                    }
+                    int code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? error.getErrorCode() : -1;
+                    if (isHostedAppUrl(url) && (
+                            code == ERROR_HOST_LOOKUP ||
+                            code == ERROR_CONNECT ||
+                            code == ERROR_TIMEOUT ||
+                            code == ERROR_IO ||
+                            code == ERROR_PROXY_AUTHENTICATION ||
+                            code == ERROR_FAILED_SSL_HANDSHAKE)) {
+                        runOnUiThread(() -> {
+                            if (offlineOverlay != null) {
+                                offlineOverlay.setVisibility(View.VISIBLE);
+                            }
+                            if (offlineStatusText != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error.getDescription() != null) {
+                                offlineStatusText.setText("Unable to load RADDOC Dictation (" + error.getDescription() + "). Check internet connection and tap Retry.");
+                            }
+                        });
                     }
                 }
             }
@@ -245,8 +275,11 @@ public class MainActivity extends AppCompatActivity {
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
                 progressBar.setVisibility(View.VISIBLE);
-                if (url != null && isAppletUrl(url)) {
-                    injectUiCleaner(view);
+                if (offlineOverlay != null && isHostedAppUrl(url)) {
+                    offlineOverlay.setVisibility(View.GONE);
+                }
+                if (url != null && isHostedAppUrl(url)) {
+                    injectAppBridge(view);
                 }
             }
 
@@ -255,13 +288,12 @@ public class MainActivity extends AppCompatActivity {
                 super.onPageFinished(view, url);
                 progressBar.setVisibility(View.GONE);
                 CookieManager.getInstance().flush();
-                if (url != null && isAppletUrl(url)) {
-                    injectUiCleaner(view);
+                if (url != null && isHostedAppUrl(url)) {
+                    injectAppBridge(view);
                 }
             }
         });
 
-        // WebChromeClient
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
@@ -269,8 +301,8 @@ public class MainActivity extends AppCompatActivity {
                 if (newProgress == 100) {
                     progressBar.setVisibility(View.GONE);
                     String currentUrl = view.getUrl();
-                    if (currentUrl != null && isAppletUrl(currentUrl)) {
-                        injectUiCleaner(view);
+                    if (currentUrl != null && isHostedAppUrl(currentUrl)) {
+                        injectAppBridge(view);
                     }
                 }
             }
@@ -311,6 +343,8 @@ public class MainActivity extends AppCompatActivity {
                     pendingPermissionRequest = null;
                 }
             }
+
+            @Override
             public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                 if (MainActivity.this.filePathCallback != null) {
                     MainActivity.this.filePathCallback.onReceiveValue(null);
@@ -327,7 +361,7 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             }
 
-            // CRITICAL: Handle Firebase Auth & Google Drive Popups inside the in-app dialog
+            // Handle Firebase Auth, Google Drive OAuth, and Print/Report popups in-app
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                 return createPopupWindow(resultMsg);
@@ -344,7 +378,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setAllowFileAccessFromFileURLs(true);
         settings.setAllowUniversalAccessFromFileURLs(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setUseWideViewPort(true);
@@ -353,86 +387,55 @@ public class MainActivity extends AppCompatActivity {
         settings.setBuiltInZoomControls(false);
     }
 
-    private boolean isAppletUrl(String url) {
+    private boolean isHostedAppUrl(String url) {
         if (url == null) return false;
         String lower = url.toLowerCase();
-        if (lower.contains("accounts.google") || lower.contains("signin") || 
-            lower.contains("oauth") || lower.contains("lifecycle") || 
+        if (lower.contains("accounts.google") || lower.contains("signin") ||
+            lower.contains("oauth") || lower.contains("lifecycle") ||
             lower.contains("authuser") || lower.contains("servicelogin")) {
             return false;
         }
-        return (lower.contains("ai.studio") || lower.contains("aistudio.google.com")) && 
-               lower.contains("3f0807e3-2494-4289-a3a6-c12032da731c");
+        return lower.contains("medicoforever.github.io/radiology-dictation");
     }
 
-    // Injects UI cleaner into host AI Studio page to remove bottom disclaimer banner,
-    // enforce Preview tab visibility, and ensure applet iframe stays 100% fullscreen on error
-    private void injectUiCleaner(WebView view) {
+    // Injects clean download interception, native print bridge, and background audio keep-alive
+    // specifically for our GitHub Pages hosted Radiology Dictation PWA.
+    private void injectAppBridge(WebView view) {
         if (view == null) return;
         String currentUrl = view.getUrl();
-        if (!isAppletUrl(currentUrl)) {
+        if (!isHostedAppUrl(currentUrl)) {
             return;
         }
 
         String js = "(function() {" +
-            "function isAppletPage() {" +
-                "var h = (window.location.hostname || '').toLowerCase();" +
-                "var p = (window.location.pathname || '').toLowerCase();" +
-                "var q = (window.location.search || '').toLowerCase();" +
-                "if (h.indexOf('ai.studio') === -1 && h.indexOf('aistudio.google.com') === -1) return false;" +
-                "if (p.indexOf('signin') !== -1 || p.indexOf('oauth') !== -1 || p.indexOf('lifecycle') !== -1 || q.indexOf('authuser') !== -1) return false;" +
-                "return p.indexOf('3f0807e3-2494-4289-a3a6-c12032da731c') !== -1;" +
-            "}" +
-            "if (!isAppletPage()) return;" +
+            "var href = (window.location.href || '').toLowerCase();" +
+            "if (href.indexOf('medicoforever.github.io/radiology-dictation') === -1) return;" +
 
-            "var micAllowPolicy = 'microphone *; camera *; autoplay *; display-capture *; clipboard-read *; clipboard-write *;';" +
-
-            // 1. Hook Document.prototype.createElement so all iframes get allow attribute immediately upon creation
-            "if (!window.__raddocElementHooked) {" +
-                "window.__raddocElementHooked = true;" +
-                "try {" +
-                    "var origCreate = Document.prototype.createElement;" +
-                    "Document.prototype.createElement = function(tag, opts) {" +
-                        "var el = origCreate.call(this, tag, opts);" +
-                        "if (tag && typeof tag === 'string' && tag.toLowerCase() === 'iframe') {" +
-                            "try {" +
-                                "el.setAttribute('allow', micAllowPolicy);" +
-                                "el.allow = micAllowPolicy;" +
-                                "var curSb = el.getAttribute('sandbox') || '';" +
-                                "if (curSb && curSb.indexOf('allow-downloads') === -1) {" +
-                                    "el.setAttribute('sandbox', curSb + ' allow-downloads');" +
-                                "}" +
-                            "} catch(e) {}" +
-                        "}" +
-                        "return el;" +
-                    "};" +
-                "} catch(e) {}" +
-            "}" +
-
-            // Hook HTMLAnchorElement.prototype.click to intercept all in-memory Blob and Data downloads
+            // 1. Intercept all Blob and Data URL downloads (.docx, .rtf, .html, .wav, .webm, .json) natively
             "if (!window.__raddocAnchorHooked) {" +
                 "window.__raddocAnchorHooked = true;" +
                 "try {" +
                     "var origAnchorClick = HTMLAnchorElement.prototype.click;" +
                     "HTMLAnchorElement.prototype.click = function() {" +
                         "try {" +
-                            "var href = this.href || '';" +
+                            "var url = this.href || '';" +
                             "var dl = this.getAttribute('download') || this.download;" +
-                            "if (href.indexOf('blob:') === 0 || (dl && href.indexOf('data:') === 0)) {" +
+                            "if (url.indexOf('blob:') === 0 || (dl && url.indexOf('data:') === 0)) {" +
                                 "var fname = dl || 'dictation_file';" +
                                 "var xhr = new XMLHttpRequest();" +
-                                "xhr.open('GET', href, true);" +
+                                "xhr.open('GET', url, true);" +
                                 "xhr.responseType = 'blob';" +
                                 "xhr.onload = function() {" +
                                     "var reader = new FileReader();" +
                                     "reader.onloadend = function() {" +
                                         "if (window.AndroidBridge && window.AndroidBridge.saveBase64File) {" +
-                                            "window.AndroidBridge.saveBase64File(reader.result, fname, xhr.response.type || 'application/octet-stream');" +
+                                            "window.AndroidBridge.saveBase64File(reader.result, fname, (xhr.response && xhr.response.type) || 'application/octet-stream');" +
                                         "}" +
                                     "};" +
                                     "reader.readAsDataURL(xhr.response);" +
                                 "};" +
                                 "xhr.send();" +
+                                "return;" +
                             "}" +
                         "} catch(e) {}" +
                         "return origAnchorClick.apply(this, arguments);" +
@@ -440,133 +443,24 @@ public class MainActivity extends AppCompatActivity {
                 "} catch(e) {}" +
             "}" +
 
-            "if (window.__raddocCleanInjected) {" +
-                "if (typeof window.__raddocEnforce === 'function') window.__raddocEnforce();" +
-                "return;" +
+            // 2. Native Android PrintManager bridge when window.print() is called
+            "if (!window.__raddocPrintHooked) {" +
+                "window.__raddocPrintHooked = true;" +
+                "try {" +
+                    "var origPrint = window.print ? window.print.bind(window) : null;" +
+                    "window.print = function() {" +
+                        "if (window.AndroidBridge && window.AndroidBridge.printCurrentPage) {" +
+                            "window.AndroidBridge.printCurrentPage();" +
+                        "} else if (origPrint) {" +
+                            "origPrint();" +
+                        "}" +
+                    "};" +
+                "} catch(e) {}" +
             "}" +
-            "window.__raddocCleanInjected = true;" +
 
-            // 2. Intercept postMessage switchToChat error messages originating from the applet iframe
-            "window.addEventListener('message', function(e) {" +
+            // 3. Background Media Keep-Alive: helps Android WebView keep AudioContext & microphone alive when minimized/screen off
+            "function ensureKeepAlive() {" +
                 "try {" +
-                    "var origin = (e.origin || '').toLowerCase();" +
-                    "if (origin.indexOf('accounts.google') !== -1 || origin.indexOf('apis.google') !== -1) return;" +
-                    "var d = e.data;" +
-                    "if (!d) return;" +
-                    "var isErr = false;" +
-                    "if (typeof d === 'string') {" +
-                        "var s = d.toLowerCase();" +
-                        "if (s.indexOf('switchtochat') !== -1 || s.indexOf('view_chat') !== -1 || s.indexOf('switch_to_chat') !== -1) {" +
-                            "isErr = true;" +
-                        "}" +
-                    "} else if (typeof d === 'object') {" +
-                        "var action = String(d.action || d.type || d.event || '').toLowerCase();" +
-                        "if (action === 'switchtochat' || action === 'view_chat' || action === 'switch_tab_chat') {" +
-                            "isErr = true;" +
-                        "}" +
-                    "}" +
-                    "if (isErr) {" +
-                        "e.stopImmediatePropagation();" +
-                        "e.stopPropagation();" +
-                    "}" +
-                "} catch(ex) {}" +
-            "}, true);" +
-
-            // 3. Main enforcement function
-            "window.__raddocEnforce = function() {" +
-                "try {" +
-                    "if (!isAppletPage()) return;" +
-
-                    // A. Pin the dictation applet iframe to fullscreen at high z-index and enable microphone
-                    "var iframes = document.querySelectorAll('iframe');" +
-                    "var appletIframe = null;" +
-                    "for (var i = 0; i < iframes.length; i++) {" +
-                        "var ifr = iframes[i];" +
-                        "try {" +
-                            "var curSb = ifr.getAttribute('sandbox') || '';" +
-                            "if (curSb && curSb.indexOf('allow-downloads') === -1) {" +
-                                "ifr.setAttribute('sandbox', curSb + ' allow-downloads');" +
-                            "}" +
-                            "var curAllow = ifr.getAttribute('allow') || '';" +
-                            "if (curAllow.indexOf('microphone') === -1) {" +
-                                "ifr.setAttribute('allow', micAllowPolicy);" +
-                                "ifr.allow = micAllowPolicy;" +
-                                "if (!ifr.hasAttribute('data-raddoc-mic-set')) {" +
-                                    "ifr.setAttribute('data-raddoc-mic-set', 'true');" +
-                                    "if (ifr.src && ifr.src.indexOf('about:blank') === -1) {" +
-                                        "ifr.src = ifr.src;" +
-                                    "}" +
-                                "}" +
-                            "}" +
-                        "} catch(e) {}" +
-                        "var src = (ifr.src || '').toLowerCase();" +
-                        "if (src.indexOf('accounts.google') !== -1) continue;" +
-                        "if (src.indexOf('usercontent') !== -1 || ifr.hasAttribute('sandbox') || (ifr.offsetWidth > 100 && ifr.offsetHeight > 100)) {" +
-                            "appletIframe = ifr;" +
-                            "break;" +
-                        "}" +
-                    "}" +
-
-                    "if (appletIframe) {" +
-                        "try {" +
-                            "appletIframe.setAttribute('allow', micAllowPolicy);" +
-                            "appletIframe.allow = micAllowPolicy;" +
-                        "} catch(e) {}" +
-                        "appletIframe.style.setProperty('position', 'fixed', 'important');" +
-                        "appletIframe.style.setProperty('top', '0px', 'important');" +
-                        "appletIframe.style.setProperty('left', '0px', 'important');" +
-                        "appletIframe.style.setProperty('width', '100vw', 'important');" +
-                        "appletIframe.style.setProperty('height', '100vh', 'important');" +
-                        "appletIframe.style.setProperty('max-height', '100vh', 'important');" +
-                        "appletIframe.style.setProperty('z-index', '99999', 'important');" +
-                        "appletIframe.style.setProperty('border', 'none', 'important');" +
-                    "}" +
-
-                    // B. Detect if Chat view or Remix prompt is active
-                    "var bodyText = document.body ? (document.body.innerText || '') : '';" +
-                    "var isChatShowing = (bodyText.indexOf('Remix to make this app your own') !== -1 || " +
-                                         "bodyText.indexOf('Here are some ideas to try') !== -1 || " +
-                                         "bodyText.indexOf('Generate video from text') !== -1);" +
-
-                    // C. Locate Preview tab button
-                    "var buttons = document.querySelectorAll('button, [role=\"tab\"], [role=\"button\"], a');" +
-                    "var previewBtn = null;" +
-                    "for (var b = 0; b < buttons.length; b++) {" +
-                        "var btn = buttons[b];" +
-                        "var txt = (btn.textContent || '').trim();" +
-                        "var aria = btn.getAttribute('aria-label') || '';" +
-                        "if (txt === 'Preview' || aria === 'Preview') {" +
-                            "previewBtn = btn;" +
-                            "var isSelected = btn.getAttribute('aria-selected') === 'true' || " +
-                                             "btn.classList.contains('active') || " +
-                                             "btn.classList.contains('selected') || " +
-                                             "btn.classList.contains('mdc-tab--active');" +
-                            "if (!isSelected) {" +
-                                "isChatShowing = true;" +
-                            "}" +
-                            "break;" +
-                        "}" +
-                    "}" +
-
-                    // If Chat view is displayed or Preview is deselected, click Preview immediately!
-                    "if (previewBtn && isChatShowing) {" +
-                        "previewBtn.click();" +
-                    "}" +
-
-                    // D. Safely hide disclaimer banner text if present
-                    "var allElements = document.querySelectorAll('p, span, footer, aside, [role=\"status\"], [role=\"alert\"]');" +
-                    "for (var j = 0; j < allElements.length; j++) {" +
-                        "var el = allElements[j];" +
-                        "var t = el.textContent || '';" +
-                        "if (t.indexOf('This app was developed by another user') !== -1 && el.children.length === 0) {" +
-                            "var parent = el.parentElement;" +
-                            "if (parent && parent !== document.body && !parent.querySelector('iframe')) {" +
-                                "parent.style.setProperty('display', 'none', 'important');" +
-                            "}" +
-                        "}" +
-                    "}" +
-
-                    // E. Background Media Keep-Alive: ensures Chromium classifies page as active media player, exempting it from timer throttling & background audio capture suspension
                     "if (!window.__raddocSilentAudio) {" +
                         "try {" +
                             "var audioCtx = new (window.AudioContext || window.webkitAudioContext)();" +
@@ -595,11 +489,12 @@ public class MainActivity extends AppCompatActivity {
                         "window.__raddocSilentAudio.ctx.resume().catch(function(){});" +
                     "}" +
                 "} catch(e) {}" +
-            "};" +
-
-            "window.__raddocEnforce();" +
-            "if (!window.__raddocInterval) {" +
-                "window.__raddocInterval = setInterval(window.__raddocEnforce, 300);" +
+            "}" +
+            "ensureKeepAlive();" +
+            "if (!window.__raddocTouchResumed) {" +
+                "window.__raddocTouchResumed = true;" +
+                "window.addEventListener('touchstart', ensureKeepAlive, { passive: true });" +
+                "window.addEventListener('click', ensureKeepAlive, { passive: true });" +
             "}" +
             "})();";
 
@@ -616,6 +511,16 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void saveBase64File(String base64Data, String filename, String mimeType) {
             runOnUiThread(() -> saveBase64ToDownloads(base64Data, filename, mimeType));
+        }
+
+        @JavascriptInterface
+        public void printCurrentPage() {
+            runOnUiThread(() -> printWebView(webView, "RADDOC_Dictation_Report"));
+        }
+
+        @JavascriptInterface
+        public void printPopupPage() {
+            runOnUiThread(() -> printWebView(activePopupWebView != null ? activePopupWebView : webView, "RADDOC_Dictation_Report"));
         }
 
         @JavascriptInterface
@@ -646,6 +551,23 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void printWebView(WebView targetView, String jobName) {
+        if (targetView == null) return;
+        try {
+            PrintManager printManager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+            if (printManager == null) {
+                Toast.makeText(this, "Print service unavailable on this device", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String safeJobName = (jobName == null || jobName.trim().isEmpty()) ? "RADDOC_Dictation_Report" : jobName.trim();
+            PrintDocumentAdapter printAdapter = targetView.createPrintDocumentAdapter(safeJobName);
+            printManager.print(safeJobName, printAdapter, new PrintAttributes.Builder().build());
+        } catch (Exception e) {
+            e.printStackTrace();
+            Toast.makeText(this, "Could not start print: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
     public void exportAndOpenInChrome(String htmlContent, String filename) {
         if (htmlContent == null || htmlContent.trim().isEmpty()) {
             Toast.makeText(this, "Empty report content", Toast.LENGTH_SHORT).show();
@@ -673,7 +595,6 @@ public class MainActivity extends AppCompatActivity {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 
-            // Open in Google Chrome if available
             intent.setPackage("com.android.chrome");
             try {
                 startActivity(intent);
@@ -738,7 +659,7 @@ public class MainActivity extends AppCompatActivity {
             while ((code == HttpURLConnection.HTTP_MOVED_TEMP ||
                     code == HttpURLConnection.HTTP_MOVED_PERM ||
                     code == HttpURLConnection.HTTP_SEE_OTHER ||
-                    code == 307) && redirectCount < 5) {
+                    code == 307 || code == 308) && redirectCount < 5) {
                 String location = conn.getHeaderField("Location");
                 if (location == null) break;
                 conn.disconnect();
@@ -767,19 +688,18 @@ public class MainActivity extends AppCompatActivity {
         return null;
     }
 
-    // In-app Popup Dialog for Firebase Auth, Google Drive OAuth & Report Preview
+    // In-app Popup Dialog for Firebase Auth, Google Drive OAuth, Report Preview, and Print/PDF
     @SuppressLint("SetJavaScriptEnabled")
     private boolean createPopupWindow(Message resultMsg) {
         final Dialog dialog = new Dialog(MainActivity.this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
 
         LinearLayout layout = new LinearLayout(MainActivity.this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(Color.parseColor("#121212"));
+        layout.setBackgroundColor(Color.parseColor("#0F172A"));
 
-        // Header bar
         LinearLayout header = new LinearLayout(MainActivity.this);
         header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setBackgroundColor(Color.parseColor("#1E1F20"));
+        header.setBackgroundColor(Color.parseColor("#1E293B"));
         int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 10, getResources().getDisplayMetrics());
         header.setPadding(pad, pad, pad, pad);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -791,15 +711,22 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
         header.addView(title, titleParams);
 
+        final Button printPdfBtn = new Button(MainActivity.this);
+        printPdfBtn.setText("Print / PDF");
+        printPdfBtn.setTextColor(Color.parseColor("#A7F3D0"));
+        printPdfBtn.setBackgroundColor(Color.TRANSPARENT);
+        printPdfBtn.setVisibility(View.GONE);
+        header.addView(printPdfBtn);
+
         final Button openInChromeBtn = new Button(MainActivity.this);
-        openInChromeBtn.setText("🌐 Open in Chrome");
+        openInChromeBtn.setText("Open in Chrome");
         openInChromeBtn.setTextColor(Color.parseColor("#38BDF8"));
         openInChromeBtn.setBackgroundColor(Color.TRANSPARENT);
         openInChromeBtn.setVisibility(View.GONE);
         header.addView(openInChromeBtn);
 
         Button closeBtn = new Button(MainActivity.this);
-        closeBtn.setText("✕ Close");
+        closeBtn.setText("Close");
         closeBtn.setTextColor(Color.WHITE);
         closeBtn.setBackgroundColor(Color.TRANSPARENT);
         closeBtn.setOnClickListener(v -> dialog.dismiss());
@@ -808,6 +735,7 @@ public class MainActivity extends AppCompatActivity {
         layout.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final WebView popupWebView = new WebView(MainActivity.this);
+        activePopupWebView = popupWebView;
         WebSettings pSettings = popupWebView.getSettings();
         configureCommonSettings(pSettings);
         pSettings.setUserAgentString(chromeUserAgent);
@@ -820,6 +748,8 @@ public class MainActivity extends AppCompatActivity {
         cookieManager.setAcceptThirdPartyCookies(popupWebView, true);
 
         popupWebView.addJavascriptInterface(new WebAppInterface(), "AndroidBridge");
+
+        printPdfBtn.setOnClickListener(v -> printWebView(popupWebView, "RADDOC_Dictation_Report"));
 
         openInChromeBtn.setOnClickListener(v -> {
             popupWebView.evaluateJavascript("(function(){ return document.documentElement.outerHTML; })();", value -> {
@@ -862,32 +792,32 @@ public class MainActivity extends AppCompatActivity {
                 if (!req.isForMainFrame()) {
                     return false;
                 }
-                return handlePopupUrl(dialog, req.getUrl().toString(), title, openInChromeBtn);
+                return handlePopupUrl(dialog, req.getUrl().toString(), title, openInChromeBtn, printPdfBtn);
             }
 
             @SuppressWarnings("deprecation")
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, String url) {
-                return handlePopupUrl(dialog, url, title, openInChromeBtn);
-            }
-
-            @Override
-            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                handler.proceed();
+                return handlePopupUrl(dialog, url, title, openInChromeBtn, printPdfBtn);
             }
 
             @Override
             public void onPageFinished(WebView v, String url) {
                 super.onPageFinished(v, url);
                 CookieManager.getInstance().flush();
-                if (url != null && (url.startsWith("blob:") || url.contains(".html") || url.contains("dictation"))) {
+                if (url != null && (url.startsWith("blob:") || url.equals("about:blank") || url.contains(".html") || url.contains("dictation"))) {
                     title.setText("Dictation Report");
                     openInChromeBtn.setVisibility(View.VISIBLE);
+                    printPdfBtn.setVisibility(View.VISIBLE);
+                    v.evaluateJavascript(
+                        "window.print = function(){ if(window.AndroidBridge && window.AndroidBridge.printPopupPage){ window.AndroidBridge.printPopupPage(); } };",
+                        null
+                    );
                 } else if (url != null && (url.contains("accounts.google") || url.contains("signin") || url.contains("oauth") || url.contains("firebaseapp"))) {
                     title.setText("Google Sign-In");
                     openInChromeBtn.setVisibility(View.GONE);
+                    printPdfBtn.setVisibility(View.GONE);
                 }
-                // When OAuth reaches approval, close_window, or success callback, auto-dismiss
                 if (url != null && (url.contains("oauth2/approval") || url.contains("close_window") || url.contains("success"))) {
                     v.postDelayed(() -> {
                         try {
@@ -903,6 +833,9 @@ public class MainActivity extends AppCompatActivity {
 
         dialog.setContentView(layout);
         dialog.setOnDismissListener(d -> {
+            if (activePopupWebView == popupWebView) {
+                activePopupWebView = null;
+            }
             try {
                 popupWebView.destroy();
             } catch (Exception ignored) {}
@@ -916,26 +849,24 @@ public class MainActivity extends AppCompatActivity {
         return true;
     }
 
-    private boolean handlePopupUrl(Dialog dialog, String url, TextView titleView, Button chromeBtn) {
+    private boolean handlePopupUrl(Dialog dialog, String url, TextView titleView, Button chromeBtn, Button printBtn) {
         if (url == null || url.isEmpty() || url.equals("about:blank")) {
             return false;
         }
 
-        // 1. Report / Blob URLs: render directly in popupWebView!
         if (url.startsWith("blob:") || url.startsWith("data:text/html")) {
             if (titleView != null) titleView.setText("Dictation Report");
             if (chromeBtn != null) chromeBtn.setVisibility(View.VISIBLE);
+            if (printBtn != null) printBtn.setVisibility(View.VISIBLE);
             return false;
         }
 
-        // 2. Custom schemes (intent:, tg:, mailto:, etc.)
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             handleCustomScheme(url);
             dialog.dismiss();
             return true;
         }
 
-        // 3. External Telegram link
         if (url.contains("t.me") || url.contains("telegram.me")) {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
@@ -945,18 +876,18 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {}
         }
 
-        // 4. Update title based on URL
         if (titleView != null) {
             if (url.contains("accounts.google") || url.contains("signin") || url.contains("oauth") || url.contains("firebaseapp")) {
                 titleView.setText("Google Sign-In");
                 if (chromeBtn != null) chromeBtn.setVisibility(View.GONE);
+                if (printBtn != null) printBtn.setVisibility(View.GONE);
             } else if (url.contains(".html") || url.contains("dictation")) {
                 titleView.setText("Dictation Report");
                 if (chromeBtn != null) chromeBtn.setVisibility(View.VISIBLE);
+                if (printBtn != null) printBtn.setVisibility(View.VISIBLE);
             }
         }
 
-        // ALL auth, Firebase handler, and Google domains MUST stay inside the popup!
         return false;
     }
 
@@ -971,8 +902,14 @@ public class MainActivity extends AppCompatActivity {
             return true;
         }
 
-        // 2. External Telegram link
-        if (url.contains("t.me") || url.contains("telegram.me")) {
+        // 2. External messaging / video / API setup / release links open cleanly outside WebView
+        String lower = url.toLowerCase();
+        if (lower.contains("t.me") || lower.contains("telegram.me") ||
+            lower.contains("whatsapp.com") || lower.contains("youtube.com") ||
+            lower.contains("youtu.be") || lower.contains("x.com/") ||
+            lower.contains("twitter.com/") || lower.contains("aistudio.google.com") ||
+            lower.contains("openrouter.ai") || lower.contains("upi.rozo.ai") ||
+            lower.contains("github.com")) {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                 startActivity(intent);
@@ -981,7 +918,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // 3. External Drive folder link (e.g. drive.google.com/drive/folders/...)
-        if (url.contains("drive.google.com") && !url.contains("picker")) {
+        if (lower.contains("drive.google.com") && !lower.contains("picker")) {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                 startActivity(intent);
@@ -991,15 +928,15 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        // 4. AUTH, LOGIN, GOOGLE SERVICES & INTERNAL URLS: NEVER intercept! Let WebView load naturally!
+        // 4. Hosted app & Google/Firebase OAuth internal URLs stay inside WebView
         if (isInternalUrl(url)) {
             return false;
         }
 
-        // 5. If user navigates away from AI Studio to another website, open externally
+        // 5. Any other external website opens in default browser
         Uri uri = Uri.parse(url);
         String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
-        if (!host.contains("ai.studio") && !host.contains("google.com") && !host.contains("googleusercontent.com")) {
+        if (!host.contains("medicoforever.github.io") && !host.contains("google.com") && !host.contains("googleusercontent.com")) {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW, uri);
                 startActivity(intent);
@@ -1007,15 +944,13 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {}
         }
 
-        // Default: stay inside WebView
         return false;
     }
 
     private boolean isInternalUrl(String url) {
         if (url == null) return false;
         String lower = url.toLowerCase();
-        return lower.contains("ai.studio") ||
-               lower.contains("aistudio.google.com") ||
+        return lower.contains("medicoforever.github.io") ||
                lower.contains("firebaseapp.com") ||
                lower.contains("web.app") ||
                lower.contains("firebase") ||
@@ -1123,9 +1058,11 @@ public class MainActivity extends AppCompatActivity {
                 if (m.contains("audio/wav") || m.contains("wav")) ext = ".wav";
                 else if (m.contains("audio/webm") || m.contains("webm")) ext = ".webm";
                 else if (m.contains("audio/mpeg") || m.contains("mp3")) ext = ".mp3";
-                else if (m.contains("word") || m.contains("msword") || m.contains(".document")) ext = ".doc";
+                else if (m.contains("wordprocessingml") || m.contains("officedocument.word")) ext = ".docx";
+                else if (m.contains("msword") || m.contains("word")) ext = ".doc";
                 else if (m.contains("rtf")) ext = ".rtf";
                 else if (m.contains("html")) ext = ".html";
+                else if (m.contains("json")) ext = ".json";
                 else if (m.contains("text/plain") || m.contains("txt")) ext = ".txt";
             }
             filename = "Dictation_File_" + System.currentTimeMillis() + ext;
@@ -1275,11 +1212,24 @@ public class MainActivity extends AppCompatActivity {
                         remoteVersionCode = Integer.parseInt(m.group(1));
                     }
 
-                    boolean updateAvailable = remoteVersionCode > CURRENT_VERSION_CODE;
-
-                    if (updateAvailable) {
-                        final String downloadUrl = APK_DOWNLOAD_URL;
-                        runOnUiThread(() -> promptUserToUpdate(downloadUrl, tagName));
+                    if (remoteVersionCode > CURRENT_VERSION_CODE) {
+                        String resolvedUrl = APK_DOWNLOAD_URL;
+                        JSONArray assets = json.optJSONArray("assets");
+                        if (assets != null) {
+                            for (int i = 0; i < assets.length(); i++) {
+                                JSONObject asset = assets.optJSONObject(i);
+                                if (asset != null) {
+                                    String assetName = asset.optString("name", "");
+                                    String browserUrl = asset.optString("browser_download_url", "");
+                                    if (assetName.endsWith("Release.apk") && !browserUrl.isEmpty()) {
+                                        resolvedUrl = browserUrl;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        final String finalDownloadUrl = resolvedUrl;
+                        runOnUiThread(() -> promptUserToUpdate(finalDownloadUrl, tagName));
                     }
                 }
             } catch (Exception e) {
@@ -1292,7 +1242,7 @@ public class MainActivity extends AppCompatActivity {
         if (isFinishing() || isDestroyed()) return;
 
         new AlertDialog.Builder(this)
-                .setTitle("Update Available")
+                .setTitle("Update Available (" + tagName + ")")
                 .setMessage("A new update of RADDOC Dictation is available with bug fixes and improvements. Would you like to install it now?")
                 .setPositiveButton("Update Now", (dialog, which) -> downloadAndInstallApk(downloadUrl))
                 .setNegativeButton("Later", null)
@@ -1313,16 +1263,23 @@ public class MainActivity extends AppCompatActivity {
             try {
                 URL u = new URL(downloadUrl);
                 HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+                conn.setRequestProperty("User-Agent", "RADDOC-Dictation-App");
                 conn.setInstanceFollowRedirects(true);
                 conn.connect();
 
                 int code = conn.getResponseCode();
                 int redirects = 0;
-                while ((code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_SEE_OTHER || code == 307) && redirects < 5) {
+                while ((code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                        code == HttpURLConnection.HTTP_MOVED_PERM ||
+                        code == HttpURLConnection.HTTP_SEE_OTHER ||
+                        code == 307 || code == 308) && redirects < 5) {
                     String loc = conn.getHeaderField("Location");
+                    if (loc == null) break;
                     conn.disconnect();
                     u = new URL(loc);
                     conn = (HttpURLConnection) u.openConnection();
+                    conn.setRequestProperty("User-Agent", "RADDOC-Dictation-App");
+                    conn.setInstanceFollowRedirects(true);
                     conn.connect();
                     code = conn.getResponseCode();
                     redirects++;

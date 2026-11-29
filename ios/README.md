@@ -1,7 +1,7 @@
 # RADDOC's Dictation App for Apple iPhone (iOS)
 
 Native iOS application wrapper built specifically for:
-`https://ai.studio/apps/3f0807e3-2494-4289-a3a6-c12032da731c?fullscreenApplet=true`
+`https://medicoforever.github.io/Radiology-dictation-/`
 
 ---
 
@@ -40,8 +40,8 @@ Native iOS application wrapper built specifically for:
 
 ## Download Pre-Compiled iOS App (.IPA)
 
-- **Direct Download (IPA)**: [RADDOC-Dictation-iOS.ipa](https://github.com/medicoforever/ai-studio-applet-apk/releases/download/v1.0.8/RADDOC-Dictation-iOS.ipa)
-- **Direct Download (App Zip)**: [RADDOC-Dictation-iOS.app.zip](https://github.com/medicoforever/ai-studio-applet-apk/releases/download/v1.0.8/RADDOC-Dictation-iOS.app.zip)
+- **Direct Download (IPA)**: [RADDOC-Dictation-iOS.ipa](https://github.com/medicoforever/ai-studio-applet-apk/releases/download/v2.0.0/RADDOC-Dictation-iOS.ipa)
+- **Direct Download (App Zip)**: [RADDOC-Dictation-iOS.app.zip](https://github.com/medicoforever/ai-studio-applet-apk/releases/download/v2.0.0/RADDOC-Dictation-iOS.app.zip)
 
 ---
 

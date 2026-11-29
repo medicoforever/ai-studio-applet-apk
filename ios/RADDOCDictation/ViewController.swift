@@ -4,7 +4,7 @@ import AVFoundation
 
 class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
 
-    public static let targetURLString = "https://ai.studio/apps/3f0807e3-2494-4289-a3a6-c12032da731c?fullscreenApplet=true"
+    public static let targetURLString = "https://medicoforever.github.io/Radiology-dictation-/"
     public static let safariUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
     public static let githubReleasesURL = "https://api.github.com/repos/medicoforever/ai-studio-applet-apk/releases/latest"
 
@@ -162,8 +162,12 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
 
         let urlString = url.absoluteString.lowercased()
 
-        // Handle mailto or tel links outside webview
-        if urlString.hasPrefix("mailto:") || urlString.hasPrefix("tel:") {
+        // Handle mailto/tel or external social/setup links in Safari
+        if urlString.hasPrefix("mailto:") || urlString.hasPrefix("tel:") ||
+           urlString.contains("t.me") || urlString.contains("whatsapp.com") ||
+           urlString.contains("youtube.com") || urlString.contains("x.com/") ||
+           urlString.contains("openrouter.ai") || urlString.contains("upi.rozo.ai") ||
+           urlString.contains("aistudio.google.com") {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
             decisionHandler(.cancel)
             return
@@ -276,7 +280,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                 if let json = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
                    let htmlUrl = json["html_url"] as? String,
                    let tagName = json["tag_name"] as? String {
-                    if tagName != "v1.0.0" {
+                    if tagName != "v2.0.0" {
                         DispatchQueue.main.async {
                             self.showUpdateAlert(releaseURL: htmlUrl, tagName: tagName)
                         }
